@@ -175,10 +175,19 @@ jobs:
           Prefer the apk repository described in the README over these loose
           files - it gives you signature verification and an upgrade path.
           EOF
-            gh release create "v$REF" \
-              --title "$REF" \
-              --notes-file notes.md \
-              release/*.apk
+            # Idempotent on purpose. If a previous run created the release but
+            # died before committing .last-built-tag, the next run resolves the
+            # same tag again and a bare `create` would fail on the existing
+            # release, wedging every future run. Upload into it instead.
+            if gh release view "v$REF" >/dev/null 2>&1; then
+              echo "release v$REF already exists, refreshing its assets"
+              gh release upload "v$REF" release/*.apk --clobber
+            else
+              gh release create "v$REF" \
+                --title "$REF" \
+                --notes-file notes.md \
+                release/*.apk
+            fi
           else
             cat > notes.md <<EOF
           Unofficial Alpine packages, built from upstream \`main\` at

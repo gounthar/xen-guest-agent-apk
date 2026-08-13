@@ -62,15 +62,33 @@ tags_json="$(curl -fsSL "$API/repository/tags?order_by=version&sort=desc")" || {
 newest_tag="$(printf '%s' "$tags_json" | jq -r '.[0].name // empty')"
 last_tag="$(read_state .last-built-tag)"
 
-if [ -n "$newest_tag" ] && [ "$newest_tag" != "$last_tag" ]; then
-  # sort -V puts the higher version last. Equal is not newer.
-  highest="$(printf '%s\n%s\n' "$newest_tag" "$MIN_TAG" | sort -V | tail -1)"
-  if [ "$highest" = "$newest_tag" ] && [ "$newest_tag" != "$MIN_TAG" ]; then
+# Strictly greater than, never merely different. `!=` would happily build an
+# OLDER tag pushed after a newer one, which would downgrade the published
+# repository, and it relies on order_by=version being honoured to avoid that.
+# Comparing versions ourselves does not.
+newer_than() {
+  [ -n "$1" ] || return 1
+  [ -z "$2" ] && return 0
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
+if [ -n "$newest_tag" ]; then
+  if ! newer_than "$newest_tag" "$MIN_TAG"; then
+    echo "newest tag $newest_tag is not above $MIN_TAG - not buildable, ignoring"
+  elif ! newer_than "$newest_tag" "$last_tag"; then
+    echo "newest tag $newest_tag is not newer than the last built (${last_tag:-none})"
+  # Only plain numeric tags. Alpine's pkgver forbids a hyphen, so a pre-release
+  # like 0.5.0-rc1 would stamp an invalid version and fail abuild EVERY morning
+  # without ever falling through to the snapshot path. That is the same trap the
+  # MIN_TAG guard exists to avoid, so it gets the same treatment: skip and log.
+  elif ! printf '%s' "${newest_tag#v}" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
+    echo "tag $newest_tag is not a plain numeric version - skipping the tag path"
+    echo "  (pre-release and dated tags need a deliberate mapping to pkgver)"
+  else
     echo "new upstream tag: $newest_tag (last built: ${last_tag:-none})"
     emit tag "$newest_tag" "$newest_tag" true
     exit 0
   fi
-  echo "newest tag $newest_tag is not above $MIN_TAG - not buildable, ignoring"
 fi
 
 # ------------------------------------------------------------ then main HEAD

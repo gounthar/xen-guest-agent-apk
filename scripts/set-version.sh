@@ -24,6 +24,15 @@ case "$kind" in
 tag)
   # Tolerate a leading v even though upstream does not use one today.
   pkgver="${ref#v}"
+  # Belt and braces: resolve-upstream.sh already refuses non-numeric tags, but
+  # this script is also run by hand. An invalid pkgver does not fail here, it
+  # fails much later inside abuild with a message about the APKBUILD rather
+  # than about the tag.
+  if ! printf '%s' "$pkgver" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
+    echo "error: '$ref' does not map to a valid Alpine pkgver" >&2
+    echo "       pkgver must be digits and dots only; no hyphens, no suffixes" >&2
+    exit 1
+  fi
   ;;
 snapshot)
   case "$ref" in
