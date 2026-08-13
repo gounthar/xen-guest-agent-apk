@@ -1,0 +1,46 @@
+#!/sbin/openrc-run
+
+name="xen-guest-agent"
+description="Xen guest agent"
+
+command="/usr/sbin/xen-guest-agent"
+command_background=true
+pidfile="/run/$RC_SVCNAME.pid"
+
+# Upstream's systemd unit uses Restart=on-failure; supervise-daemon is the
+# OpenRC equivalent.
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+
+depend() {
+	need localmount
+	after bootmisc
+	# Upstream's unit declares Conflicts=xe-linux-distribution.service.
+	# Both agents write the same xenstore keys, so never run them together.
+	before xe-guest-utilities
+}
+
+start() {
+	# Equivalent of the systemd unit's ConditionVirtualization=xen.
+	#
+	# A non-zero start_pre() is NOT the equivalent: OpenRC reports
+	# "ERROR: xen-guest-agent failed to start" on every boot of a non-Xen
+	# machine, which is noise at best and a failed-service alert at worst.
+	# mark_service_inactive is the documented way to say "correctly did
+	# nothing". This matters most if the package ever reaches aports, where
+	# it lands on machines that have never seen a hypervisor.
+	if [ ! -d /proc/xen ]; then
+		einfo "Not running under Xen, not starting $name"
+		mark_service_inactive
+		return 0
+	fi
+
+	if [ ! -e /proc/xen/xenbus ]; then
+		ebegin "Mounting xenfs on /proc/xen"
+		mount -t xenfs none /proc/xen
+		eend $?
+	fi
+
+	default_start
+}

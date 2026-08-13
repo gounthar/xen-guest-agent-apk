@@ -1,0 +1,14 @@
+# Build output and CI scratch. Nothing here belongs in git.
+out/
+public/
+artifacts/
+release/
+notes.md
+pkg/
+src/
+
+# Signing keys. The private half lives in ~/.abuild and in the ABUILD_PRIVKEY
+# repository secret, never here. The pattern is deliberately broad.
+*.rsa
+*.rsa.pub
+*.pem

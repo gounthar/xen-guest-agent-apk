@@ -1,0 +1,187 @@
+---
+name: build
+
+# Upstream lives on GitLab, which cannot webhook into GitHub, so the only way
+# to notice a new commit is to ask. The poll is cheap and the build only runs
+# when the answer changed.
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if upstream has not moved'
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - 'APKBUILD'
+      - 'xen-guest-agent.initd'
+      - 'scripts/**'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      short: ${{ steps.resolve.outputs.short }}
+      changed: ${{ steps.resolve.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: resolve
+        run: sh scripts/resolve-upstream.sh
+
+  build:
+    needs: check-upstream
+    # A pull request always builds: the point of a PR here is to change the
+    # recipe, and the recipe is exactly what would otherwise go untested.
+    if: >-
+      needs.check-upstream.outputs.changed == 'true' ||
+      inputs.force ||
+      github.event_name == 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      # Listed in full rather than cross-multiplied. Four lines is not worth
+      # the subtlety of `include` merge rules, which silently add nothing when
+      # a key collides.
+      matrix:
+        include:
+          - {alpine: '3.23', arch: x86_64, runner: ubuntu-24.04}
+          - {alpine: '3.23', arch: aarch64, runner: ubuntu-24.04-arm}
+          - {alpine: '3.24', arch: x86_64, runner: ubuntu-24.04}
+          - {alpine: '3.24', arch: aarch64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Stamp the snapshot commit into the APKBUILD
+        env:
+          # Via env, never interpolated into the shell: this value comes from
+          # the GitLab API, which is outside our trust boundary however
+          # well-behaved it normally is. set-version.sh validates the shape.
+          SHA: ${{ needs.check-upstream.outputs.sha }}
+        run: sh scripts/set-version.sh "$SHA"
+
+      - name: Build in a clean Alpine ${{ matrix.alpine }} container
+        env:
+          # A pull request from a fork cannot read secrets. Rather than fail
+          # confusingly deep inside abuild, fall back to a throwaway key: the
+          # PR only needs to prove the thing compiles, not to ship it.
+          ABUILD_PRIVKEY: ${{ secrets.ABUILD_PRIVKEY }}
+          ABUILD_KEYNAME: ${{ vars.ABUILD_KEYNAME || 'ci-throwaway.rsa' }}
+          ALPINE: ${{ matrix.alpine }}
+        run: |
+          set -eu
+          if [ -z "${ABUILD_PRIVKEY:-}" ]; then
+            echo "::notice::no signing key, generating a throwaway one"
+            ABUILD_PRIVKEY="$(openssl genrsa 4096 2>/dev/null)"
+            export ABUILD_PRIVKEY
+          fi
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -e ABUILD_PRIVKEY -e ABUILD_KEYNAME \
+            -e OUTDIR=/work/out \
+            "alpine:$ALPINE" \
+            sh scripts/build-in-alpine.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.alpine }}-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    needs: [check-upstream, build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      # apk index and abuild-sign are Alpine tools; Ubuntu packages neither.
+      # Indexing therefore happens in the same container the packages came
+      # from, not on the runner.
+      - name: Build the signed apk repository
+        env:
+          ABUILD_PRIVKEY: ${{ secrets.ABUILD_PRIVKEY }}
+          ABUILD_KEYNAME: ${{ vars.ABUILD_KEYNAME }}
+        run: |
+          set -eu
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -e ABUILD_PRIVKEY -e ABUILD_KEYNAME \
+            alpine:3.24 \
+            sh -c 'apk add --no-cache abuild openssl >/dev/null &&
+                   sh scripts/make-index.sh'
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Refresh the rolling snapshot release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check-upstream.outputs.sha }}
+          SHORT: ${{ needs.check-upstream.outputs.short }}
+        run: |
+          set -eu
+          mkdir -p release
+          find artifacts -name '*.apk' -exec cp {} release/ \;
+
+          cat > notes.md <<EOF
+          Unofficial Alpine packages, built from upstream \`main\` at
+          [\`$SHORT\`](https://gitlab.com/xen-project/xen-guest-agent/-/commit/$SHA).
+
+          This release is **overwritten** every time upstream moves, so do not
+          pin to it. Prefer the apk repository described in the README - it
+          gives you signature verification and an upgrade path.
+          EOF
+
+          # Recreating the tag is what makes it roll. --cleanup-tag removes the
+          # old tag too, so the release points at the default branch.
+          gh release delete snapshot --yes --cleanup-tag 2>/dev/null || true
+          gh release create snapshot \
+            --title "snapshot ($SHORT)" \
+            --notes-file notes.md \
+            release/*.apk
+
+      - name: Record what was built
+        env:
+          SHA: ${{ needs.check-upstream.outputs.sha }}
+          SHORT: ${{ needs.check-upstream.outputs.short }}
+        run: |
+          set -eu
+          printf '%s\n' "$SHA" > .last-built-sha
+          # `git diff --quiet` reports no change for an UNTRACKED file, so on
+          # the very first run it would skip the commit and the next run would
+          # rebuild the same commit forever. --porcelain sees untracked too.
+          if [ -z "$(git status --porcelain .last-built-sha)" ]; then
+            echo "already recorded, nothing to commit"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email \
+            '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .last-built-sha
+          git commit -m "chore: built upstream $SHORT"
+          git push
