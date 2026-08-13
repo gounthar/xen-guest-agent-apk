@@ -150,7 +150,20 @@ jobs:
         run: |
           set -eu
           mkdir -p release
-          find artifacts -name '*.apk' -exec cp {} release/ \;
+          # All four legs emit the SAME filename, so a flat copy silently
+          # clobbers three of them and leaves a release whose two assets do not
+          # say which Alpine release or architecture they are for. The artifact
+          # directory is named <alpine>-<arch>; fold that into the filename.
+          for leg in artifacts/*/; do
+            [ -d "$leg" ] || continue
+            tag="$(basename "$leg")"
+            find "$leg" -name '*.apk' | while IFS= read -r f; do
+              base="$(basename "$f" .apk)"
+              cp "$f" "release/${base}-alpine${tag}.apk"
+            done
+          done
+          echo "release assets:"
+          ls -1 release/
 
           if [ "$KIND" = "tag" ]; then
             # A real upstream release. This one is permanent: it is never
