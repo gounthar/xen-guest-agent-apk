@@ -55,10 +55,23 @@ rather than order them.
 
 ## What gets built, and when
 
-A scheduled job asks GitLab for the head of upstream `main` once a day. If the
-commit has not moved since `.last-built-sha`, nothing runs — no build, no
-release churn. When it has moved, all four legs build and the `snapshot`
-release and the apk repository are both replaced.
+A scheduled job asks GitLab once a day what upstream has done. GitLab cannot
+webhook into GitHub, so polling is the only option. Two things can happen, and
+a tag wins if both did:
+
+**A new tag** — a real upstream release. It gets its own permanent GitHub
+release (`v0.5.0`), which is never overwritten, and it lands in the apk
+repository where it supersedes every snapshot automatically.
+
+**`main` moved** — the rolling snapshot rebuilds. The `snapshot` release is
+replaced, so do not pin to it.
+
+If neither happened, nothing runs at all: no build, no release churn, no commit.
+
+Tags at or below **0.4.0 are deliberately ignored**, because 0.4.0 cannot be
+rebuilt from its own sources (see below) and building it would fail every day
+forever. Raise `MIN_BUILDABLE_TAG` in `scripts/resolve-upstream.sh` only if
+that changes.
 
 | | |
 |---|---|
@@ -108,11 +121,12 @@ Both were found by building, and both are load-bearing:
 |---|---|
 | `APKBUILD` | the recipe; `pkgver` and `_commit` are stamped per build |
 | `xen-guest-agent.initd` | OpenRC service |
-| `scripts/resolve-upstream.sh` | asks GitLab whether `main` moved |
-| `scripts/set-version.sh` | stamps the snapshot version into `APKBUILD` |
+| `scripts/resolve-upstream.sh` | asks GitLab for new tags, then for `main` |
+| `scripts/set-version.sh` | stamps the tag or snapshot version into `APKBUILD` |
 | `scripts/build-in-alpine.sh` | abuild inside a clean Alpine container |
 | `scripts/make-index.sh` | assembles and signs the apk repository |
-| `.last-built-sha` | the upstream commit the current packages came from |
+| `.last-built-sha` | the `main` commit the current snapshot came from |
+| `.last-built-tag` | the newest upstream tag already released here |
 
 ## Licence
 

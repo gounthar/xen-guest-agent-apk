@@ -31,7 +31,8 @@ jobs:
   check-upstream:
     runs-on: ubuntu-latest
     outputs:
-      sha: ${{ steps.resolve.outputs.sha }}
+      kind: ${{ steps.resolve.outputs.kind }}
+      ref: ${{ steps.resolve.outputs.ref }}
       short: ${{ steps.resolve.outputs.short }}
       changed: ${{ steps.resolve.outputs.changed }}
     steps:
@@ -62,13 +63,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Stamp the snapshot commit into the APKBUILD
+      - name: Stamp the ref being built into the APKBUILD
         env:
-          # Via env, never interpolated into the shell: this value comes from
-          # the GitLab API, which is outside our trust boundary however
+          # Via env, never interpolated into the shell: these come from the
+          # GitLab API, which is outside our trust boundary however
           # well-behaved it normally is. set-version.sh validates the shape.
-          SHA: ${{ needs.check-upstream.outputs.sha }}
-        run: sh scripts/set-version.sh "$SHA"
+          KIND: ${{ needs.check-upstream.outputs.kind }}
+          REF: ${{ needs.check-upstream.outputs.ref }}
+        run: sh scripts/set-version.sh "$KIND" "$REF"
 
       - name: Build in a clean Alpine ${{ matrix.alpine }} container
         env:
@@ -138,50 +140,76 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v4
 
-      - name: Refresh the rolling snapshot release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ needs.check-upstream.outputs.sha }}
+          KIND: ${{ needs.check-upstream.outputs.kind }}
+          REF: ${{ needs.check-upstream.outputs.ref }}
           SHORT: ${{ needs.check-upstream.outputs.short }}
+          BASE: https://gitlab.com/xen-project/xen-guest-agent
         run: |
           set -eu
           mkdir -p release
           find artifacts -name '*.apk' -exec cp {} release/ \;
 
-          cat > notes.md <<EOF
+          if [ "$KIND" = "tag" ]; then
+            # A real upstream release. This one is permanent: it is never
+            # deleted and never overwritten, so it stays citable.
+            cat > notes.md <<EOF
+          Unofficial Alpine packages for upstream release
+          [\`$REF\`]($BASE/-/tags/$REF).
+
+          Prefer the apk repository described in the README over these loose
+          files - it gives you signature verification and an upgrade path.
+          EOF
+            gh release create "v$REF" \
+              --title "$REF" \
+              --notes-file notes.md \
+              release/*.apk
+          else
+            cat > notes.md <<EOF
           Unofficial Alpine packages, built from upstream \`main\` at
-          [\`$SHORT\`](https://gitlab.com/xen-project/xen-guest-agent/-/commit/$SHA).
+          [\`$SHORT\`]($BASE/-/commit/$REF).
 
           This release is **overwritten** every time upstream moves, so do not
           pin to it. Prefer the apk repository described in the README - it
           gives you signature verification and an upgrade path.
           EOF
-
-          # Recreating the tag is what makes it roll. --cleanup-tag removes the
-          # old tag too, so the release points at the default branch.
-          gh release delete snapshot --yes --cleanup-tag 2>/dev/null || true
-          gh release create snapshot \
-            --title "snapshot ($SHORT)" \
-            --notes-file notes.md \
-            release/*.apk
+            # Recreating the tag is what makes it roll. --cleanup-tag removes
+            # the old tag too, so the release points at the default branch.
+            gh release delete snapshot --yes --cleanup-tag 2>/dev/null || true
+            gh release create snapshot \
+              --title "snapshot ($SHORT)" \
+              --notes-file notes.md \
+              release/*.apk
+          fi
 
       - name: Record what was built
         env:
-          SHA: ${{ needs.check-upstream.outputs.sha }}
+          KIND: ${{ needs.check-upstream.outputs.kind }}
+          REF: ${{ needs.check-upstream.outputs.ref }}
           SHORT: ${{ needs.check-upstream.outputs.short }}
         run: |
           set -eu
-          printf '%s\n' "$SHA" > .last-built-sha
+          if [ "$KIND" = "tag" ]; then
+            state=.last-built-tag
+            message="chore: built upstream tag $REF"
+          else
+            state=.last-built-sha
+            message="chore: built upstream $SHORT"
+          fi
+          printf '%s\n' "$REF" > "$state"
+
           # `git diff --quiet` reports no change for an UNTRACKED file, so on
           # the very first run it would skip the commit and the next run would
-          # rebuild the same commit forever. --porcelain sees untracked too.
-          if [ -z "$(git status --porcelain .last-built-sha)" ]; then
+          # rebuild the same ref forever. --porcelain sees untracked too.
+          if [ -z "$(git status --porcelain "$state")" ]; then
             echo "already recorded, nothing to commit"
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email \
             '41898282+github-actions[bot]@users.noreply.github.com'
-          git add .last-built-sha
-          git commit -m "chore: built upstream $SHORT"
+          git add "$state"
+          git commit -m "$message"
           git push
