@@ -5,15 +5,18 @@
 #          kind = snapshot   ref = full commit sha of upstream main
 #          kind = tag        ref = upstream tag name, e.g. 0.5.0
 #
-# Snapshots use aports' convention, <upstream-version>_git<date>. The ordering
-# that buys us is the entire point:
+# Snapshots use aports' convention, <last-release>_git<date>, where
+# <last-release> is the newest plain numeric upstream TAG, not the crate
+# version in Cargo.toml. That distinction is the entire point. apk treats _git
+# as a post-release suffix, so it orders
 #
-#   0.5.0_git20260813  <  0.5.0_git20260901  <  0.5.0
+#   0.4.0  <  0.4.0_git20260813  <  0.4.0_git20260901  <  0.5.0
 #
-# so the day upstream tags a real 0.5.0, `apk upgrade` moves every guest off
-# our snapshots and onto the real release with nobody intervening. That is what
-# makes this a stopgap rather than a fork. Tags therefore stamp the bare
-# version, with no suffix at all.
+# and the day upstream tags a real 0.5.0, `apk upgrade` moves every guest off
+# our snapshots with nobody intervening. Basing snapshots on Cargo.toml's
+# "0.5.0-dev" instead, as this script did until 2026-11-29, produces
+# 0.5.0_git<date>, which apk orders ABOVE 0.5.0 (`apk version -t` prints ">"),
+# so guests would never have left the stopgap. Tags stamp the bare version.
 set -eu
 
 kind="${1:?usage: set-version.sh <snapshot|tag> <ref> [date]}"
@@ -43,21 +46,20 @@ snapshot)
     ;;
   esac
 
-  # Read the crate version rather than hardcoding 0.5.0, so that when upstream
-  # finally bumps Cargo.toml the snapshot version follows on its own.
-  upstream_version="$(
-    curl -fsSL "https://gitlab.com/xen-project/xen-guest-agent/-/raw/$ref/Cargo.toml" |
-      awk -F'"' '/^version = /{print $2; exit}'
+  # The newest plain numeric tag, compared as versions. Pre-release tags
+  # (0.5.0-rc1) are skipped: they are not valid pkgvers, and the release they
+  # precede is the one the snapshots must stay below.
+  last_release="$(
+    curl -fsSL "https://gitlab.com/api/v4/projects/xen-project%2Fxen-guest-agent/repository/tags?per_page=100" |
+      jq -r '.[].name' | sed 's/^v//' | grep -E '^[0-9]+(\.[0-9]+)*$' | sort -V | tail -1
   )"
 
-  if [ -z "$upstream_version" ]; then
-    echo "error: could not read version from Cargo.toml at $ref" >&2
+  if [ -z "$last_release" ]; then
+    echo "error: could not determine the newest upstream release tag" >&2
     exit 1
   fi
 
-  # Alpine's pkgver cannot contain a hyphen, so "0.5.0-dev" becomes "0.5.0".
-  # The _git<date> suffix already says it is a pre-release snapshot.
-  pkgver="${upstream_version%%-*}_git${date_stamp}"
+  pkgver="${last_release}_git${date_stamp}"
   ;;
 *)
   echo "error: kind must be 'snapshot' or 'tag', got '$kind'" >&2

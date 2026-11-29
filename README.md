@@ -78,13 +78,30 @@ that changes.
 | Upstream branch | `main` (**not** `master` — that branch does not exist) |
 | Alpine releases | 3.23, 3.24 |
 | Architectures | `x86_64`, `aarch64` (native runners, no qemu) |
-| Version scheme | `0.5.0_git20260813` |
+| Version scheme | `<last upstream tag>_git<date>`, today `0.4.0_git<date>` |
 
-The version scheme is doing real work. apk orders
-`0.5.0_git20260813 < 0.5.0_git20260901 < 0.5.0`, so on the day upstream tags an
-actual 0.5.0, `apk upgrade` moves every guest off these snapshots and onto the
-real release without anyone intervening. That property is what makes this a
-stopgap rather than a fork.
+The version scheme is doing real work. apk treats `_git` as a post-release
+suffix, so it orders `0.4.0_git20261129 < 0.4.0_git20261201 < 0.5.0`, and on the
+day upstream tags an actual 0.5.0, `apk upgrade` moves every guest off these
+snapshots and onto the real release without anyone intervening. That property is
+what makes this a stopgap rather than a fork.
+
+### Installed a build before 2026-11-29? Run `apk upgrade -a` once
+
+Until 2026-11-29 snapshots were labelled `0.5.0_git<date>`, from the crate's
+`0.5.0-dev` version. apk orders that **above** a real `0.5.0`, so those guests
+would never have upgraded to the release. Snapshots are now labelled from the
+last upstream tag, which is a lower version than what those guests have, and a
+plain `apk upgrade` keeps the higher installed one. Step down once:
+
+```sh
+apk update && apk upgrade -a
+```
+
+Measured on `alpine:3.24`: with `0.5.0_git20260813-r0` installed, `apk upgrade`
+left it in place and `apk upgrade -a` reported
+`Downgrading xen-guest-agent (0.5.0_git20260813-r0 -> 0.4.0_git20261128-r0)`.
+After that, ordinary upgrades work again.
 
 ## Why it is not in aports
 
