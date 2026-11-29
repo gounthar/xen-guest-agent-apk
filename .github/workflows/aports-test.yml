@@ -1,0 +1,31 @@
+---
+name: aports-test
+
+# Throwaway: builds the aports candidate (aports-test/) natively on both
+# architectures. Runs only on pushes to this branch; never publishes.
+on:
+  push:
+    branches:
+      - test/aports-native
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, lint and install-test in alpine:edge
+        run: |
+          uname -m
+          docker run --rm -v "$PWD/aports-test":/work alpine:edge \
+            sh -c 'time sh /work/build-test.sh'

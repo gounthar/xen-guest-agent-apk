@@ -1,0 +1,51 @@
+# Contributor: Bruno Verachten <gounthar@gmail.com>
+# Maintainer: Bruno Verachten <gounthar@gmail.com>
+pkgname=xen-guest-agent
+pkgver=0.4.0_git20261128
+pkgrel=0
+# 0.4.0 cannot be rebuilt from its own Cargo.lock (time 0.3.31 no longer
+# compiles), so this follows main until upstream tags 0.5.0.
+_commit=c7b2cc7ec56f52da782052ca01761662914e9a46
+pkgdesc="Xen guest agent reporting guest metrics to the host through xenstore"
+url="https://gitlab.com/xen-project/xen-guest-agent"
+arch="x86_64 aarch64"
+license="AGPL-3.0-only"
+# libxenstore is dlopen()ed at runtime, so the ELF scan cannot find it.
+depends="xen-libs"
+# xenstore-sys runs bindgen (libclang) and pkg-configs libxenstore.
+makedepends="
+	cargo
+	cargo-auditable
+	clang-dev
+	xen-dev
+	"
+subpackages="$pkgname-openrc"
+source="$pkgname-$_commit.tar.gz::https://gitlab.com/xen-project/xen-guest-agent/-/archive/$_commit/xen-guest-agent-$_commit.tar.gz
+	$pkgname.initd
+	"
+builddir="$srcdir/$pkgname-$_commit"
+options="net" # cargo fetch
+
+prepare() {
+	default_prepare
+
+	cargo fetch --target="$CTARGET" --locked
+}
+
+build() {
+	cargo auditable build --frozen --release
+}
+
+check() {
+	cargo test --frozen
+}
+
+package() {
+	install -Dm755 target/release/$pkgname -t "$pkgdir"/usr/sbin/
+	install -Dm755 "$srcdir"/$pkgname.initd "$pkgdir"/etc/init.d/$pkgname
+}
+
+sha512sums="
+ebc69adb717f42eec9c367c6e5f3ff9ef5860699e5714211308dfe9aea62c2bdb5121ac158d23081cfcde670728d5611d22a8e3e178c64c6eca4848524309bd7  xen-guest-agent-c7b2cc7ec56f52da782052ca01761662914e9a46.tar.gz
+4974ab9f6b687b677a7a1f9f22998daf3ab3946f7e97fb64c29ec5660b07bfd2d73f3c446e082dcf07526650148bd7a5f1a53d7b4ad90b14eebbb43d2e80054e  xen-guest-agent.initd
+"
