@@ -5,7 +5,8 @@
 #
 #   1. Publish a new TAG. That is a real release and gets a permanent,
 #      versioned GitHub release of its own. It also supersedes every snapshot,
-#      because apk orders 0.5.0 above 0.5.0_git<date>.
+#      because snapshots are <last-tag>_git<date> and apk orders
+#      0.4.0_git<date> below 0.5.0.
 #   2. Move `main`. That gets a rolling snapshot, overwritten each time.
 #
 # A tag wins when both happened in the same window: the release matters more,
